@@ -5,6 +5,17 @@ const flareSeconds = 2;
 const frameIntervalMs = 1000 / 30;
 const windMode = new URL(import.meta.url).searchParams.get('wind') ?? 'shared';
 
+// Existing card YAML can still contain the original on/off switches.
+function weatherMode(value) {
+  if (value === true || value === 'true' || value === 'always') return 'always';
+  return value === 'never' ? 'never' : 'normal';
+}
+
+function lightingMode(value) {
+  if (value === true || value === 'true' || value === 'night') return 'night';
+  return value === 'day' ? 'day' : 'normal';
+}
+
 // Only the heading follows wall time, so buttons opened at different times agree.
 function windHeading(mode, now, localDirection) {
   if (mode === 'independent') return localDirection;
@@ -328,13 +339,23 @@ class SnowScene {
       this.canvas.height = Math.round(height * scale);
       if (width && height) this.ctx.setTransform(this.canvas.width / this.width, 0, 0, this.canvas.height / this.height, 0, 0);
     }
-    this.alwaysSnowing = alwaysSnowing;
-    this.alwaysWindy = alwaysWindy;
+    this.snowing = weatherMode(alwaysSnowing);
+    if (this.snowing === 'never') this.flakes.length = 0;
+    const windActivity = weatherMode(alwaysWindy);
+    if (windActivity === 'never' && this.windActivity !== 'never') {
+      this.gust = undefined;
+      this.flakes = this.flakes.filter(flake => !flake.drift);
+      for (const flake of this.flakes) flake.vx = 0;
+    }
+    this.windActivity = windActivity;
+    this.lighting = lightingMode(alwaysNight);
     this.reduced = reduced;
+    const night = this.lighting === 'night';
     const previewDay = this.balcony && adjusting;
-    this.level = alwaysNight && !previewDay ? 0 : level;
-    this.sunTarget = alwaysNight ? Number(Boolean(previewDay)) : Number(level !== null && level > (this.balcony ? 50 : 0));
-    if (this.daylight === undefined || reduced || alwaysNight) this.daylight = this.sunTarget;
+    this.level = night && !previewDay ? 0 : level;
+    const deviceDay = level !== null && level > (this.balcony ? 50 : 0);
+    this.sunTarget = Number(night ? Boolean(previewDay) : this.lighting === 'day' || deviceDay);
+    if (this.daylight === undefined || reduced || this.lighting !== 'normal') this.daylight = this.sunTarget;
     const active = visible && width && height && !reduced;
     if (active && !this.frame) {
       this.last = performance.now();
@@ -424,7 +445,7 @@ class SnowScene {
 
   drawDaySky() {
     const ctx = this.ctx;
-    ctx.fillStyle = '#87c9ea42';
+    ctx.fillStyle = this.lighting === 'day' ? '#87c9ea90' : '#87c9ea42';
     ctx.fillRect(0, 0, this.width, this.height);
 
     // Keep the clouds high and clear of the sun and the balcony percentage badge.
@@ -546,7 +567,7 @@ class SnowScene {
   }
 
   drawSky() {
-    if (this.level == null) return;
+    if (this.level == null && this.lighting === 'normal') return;
     const ctx = this.ctx;
     ctx.save();
     if (this.daylight > 0) {
@@ -789,7 +810,7 @@ class SnowScene {
       tree.velocity += (frequency * frequency * (target - tree.bend) - .92 * frequency * tree.velocity) * dt;
       tree.bend += tree.velocity * dt;
       tree.trunkBend += (.5 * tree.bend - tree.trunkBend) * (1 - Math.exp(-dt / .65));
-      if (wind < .55) continue;
+      if (wind < .55 || this.snowing === 'never') continue;
       tree.release += (wind - .55) * dt * 16;
       while (tree.release >= 1) {
         tree.release--;
@@ -864,14 +885,14 @@ class SnowScene {
     const snowBand = .88 + .12 * Math.sin(this.elapsed / 7.5 + this.phase);
     this.blizzard = snowBand * smoothStep(peakAge / 15) * smoothStep(-easingAge / 22);
     this.cloudCover = smoothStep(age / stormBuildSeconds) * (1 - smoothStep(easingAge / stormEaseSeconds));
-    if (this.alwaysSnowing) this.cloudCover = Math.max(this.cloudCover, .58 + .04 * Math.sin(this.elapsed / 14 + this.phase));
+    if (this.snowing === 'always') this.cloudCover = Math.max(this.cloudCover, .58 + .04 * Math.sin(this.elapsed / 14 + this.phase));
     this.formCloudDeck();
     if (easingAge >= stormEaseSeconds) {
       this.stormAge = 0;
       this.quiet = between(185, this.balcony ? 240 : 265);
       this.peak = between(85, 115);
     }
-    return smoothStep((this.cloudCover - .20) / .80);
+    return this.snowing === 'never' ? 0 : smoothStep((this.cloudCover - .20) / .80);
   }
 
   groundTop(index) {
@@ -1010,25 +1031,27 @@ class SnowScene {
     const t = this.elapsed;
     const shower = this.snowfall(dt);
     // Hold the wind direction through the storm, including a scheduled lull.
-    if ((!this.gust && (this.blizzard > 0 || this.alwaysWindy)) || (t >= this.nextGust && !this.blizzard)) this.startGust();
+    const calm = this.windActivity === 'never';
+    const continuousWind = this.windActivity === 'always';
+    if (!calm && ((!this.gust && (this.blizzard > 0 || continuousWind)) || (t >= this.nextGust && !this.blizzard))) this.startGust();
     const gust = this.gust;
     const progress = gust ? Math.min(1, (t - gust.start) / gust.duration) : 1;
     // Wind holds its direction through multiple surges before easing back to calm.
     const envelope = smoothStep(progress / .13) * smoothStep((1 - progress) / .18);
     const surge = Math.sin(t * .37 + this.phase);
-    const windFloor = this.alwaysWindy ? .56 + .07 * surge : 0;
+    const windFloor = continuousWind ? .56 + .07 * surge : 0;
     const fairWind = windFloor + envelope * (.78 + .15 * surge + .07 * Math.sin(t * .83) - windFloor);
-    const heading = windHeading(this.windMode, Date.now(), gust?.direction ?? 1);
+    const heading = calm ? 0 : windHeading(this.windMode, Date.now(), gust?.direction ?? 1);
     if (gust && heading) gust.direction = Math.sign(heading);
     const strength = (fairWind + this.blizzard * (.91 + .09 * surge - fairWind)) * Math.abs(heading);
     const center = strength ? gust.origin + heading * (progress - .5) * gust.reach : 0;
     const floor = this.height - 4 * snowHeightScale;
 
     const localBreeze = (this.balcony ? 7 : 3) * Math.sin(t / 7.3 + this.phase) + 3 * Math.sin(t / 3.7);
-    const breeze = this.windMode === 'independent' ? localBreeze : Math.abs(localBreeze) * heading;
+    const breeze = calm ? 0 : (this.windMode === 'independent' ? localBreeze : Math.abs(localBreeze) * heading);
     this.moveClouds(dt, breeze, center, strength, gust);
     const density = .003 + .008 * this.daylight + shower * (this.balcony ? .20 : .17);
-    const count = Math.min(265, Math.ceil(this.width * (density + .44 * this.blizzard)));
+    const count = this.snowing === 'never' ? 0 : Math.min(265, Math.ceil(this.width * (density + .44 * this.blizzard)));
     const windSpeed = (this.balcony ? 70 : 50) * (1 - this.blizzard) + 158 * this.blizzard;
     // Airborne powder also settles between the individually drawn flakes.
     for (let i = 0; i < this.ground.length; i++) {
@@ -1047,7 +1070,7 @@ class SnowScene {
     for (let i = airborne; i < count; i++) {
       let x = between(0, this.width);
       let y = seed ? between(0, floor) : -2;
-      if (Math.random() < .36 * this.blizzard) {
+      if (strength && Math.random() < .36 * this.blizzard) {
         // Snow also blows into view from the windward edge at every height.
         x = gust.direction > 0 ? 0 : this.width;
         y = between(0, this.surfaceAt(x));
@@ -1061,7 +1084,7 @@ class SnowScene {
       flake.vx = (gust?.direction || 0) * airGustAt(x, center, strength, gust) * windSpeed * this.blizzard;
       this.flakes.push(flake);
     }
-    if (strength) this.driftSnow(dt, gust, center, strength);
+    if (strength && this.snowing !== 'never') this.driftSnow(dt, gust, center, strength);
     this.moveTrees(dt, center, strength, gust);
     for (const house of this.houses) {
       const houseWind = (gust?.direction || 0) * airGustAt(house.position * this.width, center, strength, gust);
@@ -1197,34 +1220,34 @@ if (typeof document === 'undefined') {
           .bubble-button-card-container:has(> dashboard-christmas-snow:is([data-controls="tinted"], [data-controls="solid"])) .bubble-sub-button-1 {
             color: var(--christmas-badge-text, var(--primary-text-color)) !important;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]) {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]) {
             --christmas-control-surface: #263140;
             --christmas-badge-text: #f3f6fb;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]:not([data-adjusting])) {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]:not([data-adjusting])) {
             background: #202735 !important;
             color: #f3f6fb;
             --primary-text-color: #f3f6fb;
             --secondary-text-color: #ccd4de;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]:not([data-adjusting]))
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]:not([data-adjusting]))
             :is(.bubble-button-background, .bubble-range-fill, .bubble-range-value) { opacity: 0 !important; }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]:not([data-adjusting])) .bubble-sub-button-1 {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]:not([data-adjusting])) .bubble-sub-button-1 {
             background: var(--christmas-control-bg, #304056) !important; color: #f3f6fb !important;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]) .bubble-icon-container {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]) .bubble-icon-container {
             background: var(--christmas-control-bg, #263140) !important;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]) .bubble-icon {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]) .bubble-icon {
             color: #aab4c0 !important;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"][data-on]) .bubble-icon {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky][data-on]) .bubble-icon {
             color: #ffd480 !important;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]) .bubble-sub-button-1[data-drag-percent] .bubble-sub-button-name-container {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]) .bubble-sub-button-1[data-drag-percent] .bubble-sub-button-name-container {
             display: none;
           }
-          .bubble-button-card-container:has(> dashboard-christmas-snow[data-always-night="true"]) .bubble-sub-button-1[data-drag-percent]::after {
+          .bubble-button-card-container:has(> dashboard-christmas-snow[data-night-sky]) .bubble-sub-button-1[data-drag-percent]::after {
             content: attr(data-drag-percent) !important;
           }`;
         root.append(style);
@@ -1240,7 +1263,7 @@ if (typeof document === 'undefined') {
         if (this.dragPointer == null) this.endAdjustment();
       }, hoverOptions);
       box.addEventListener('pointerdown', event => {
-        if (this.dataset.alwaysNight !== 'true' || !event.isPrimary || event.button !== 0
+        if (!this.hasAttribute('data-night-sky') || !event.isPrimary || event.button !== 0
           || event.target.closest?.('.bubble-icon-container,.bubble-sub-button-container')) return;
         this.dragPointer = event.pointerId;
         this.showAdjustment();
@@ -1267,7 +1290,7 @@ if (typeof document === 'undefined') {
     }
 
     showAdjustment() {
-      if (this.dataset.alwaysNight !== 'true' || this.hasAttribute('data-adjusting')) return;
+      if (!this.hasAttribute('data-night-sky') || this.hasAttribute('data-adjusting')) return;
       this.setAttribute('data-adjusting', '');
       this.sync();
     }
@@ -1328,8 +1351,8 @@ if (typeof document === 'undefined') {
         visible: Boolean(this.isConnected && this.visible && !document.hidden),
         treeCount: this.dataset.trees, houseCount: this.dataset.houses, seed: this.dataset.seed, profile: this.dataset.profile, wind: this.dataset.wind,
         housePosition: this.dataset.housePosition, houseSize: this.dataset.houseSize, houseClustering: this.dataset.houseClustering,
-        alwaysSnowing: this.dataset.alwaysSnowing === 'true', alwaysWindy: this.dataset.alwaysWindy === 'true',
-        alwaysNight: this.dataset.alwaysNight === 'true', adjusting: this.hasAttribute('data-adjusting'),
+        alwaysSnowing: this.dataset.alwaysSnowing, alwaysWindy: this.dataset.alwaysWindy,
+        alwaysNight: this.dataset.alwaysNight, adjusting: this.hasAttribute('data-adjusting'),
         reduced: this.motion.matches, level: Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null};
     }
 
@@ -1340,7 +1363,11 @@ if (typeof document === 'undefined') {
     }
 
     attributeChangedCallback(name) {
-      if (name === 'data-always-night' && this.dataset.alwaysNight !== 'true') this.endAdjustment();
+      if (name === 'data-always-night') {
+        const night = lightingMode(this.dataset.alwaysNight) === 'night';
+        this.toggleAttribute('data-night-sky', night);
+        if (!night) this.endAdjustment();
+      }
       if (this.isConnected) this.sync();
     }
 
@@ -1401,10 +1428,11 @@ const sizeField = choices('christmas_house_size', 'Chalet size',
   [['smaller', 'Smaller'], ['normal', 'Normal'], ['bigger', 'Bigger']]);
 const controlsField = choices('christmas_controls', 'Icon and badge appearance',
   [['default', 'Default'], ['tinted', 'Tinted foreground'], ['solid', 'Solid foreground']]);
-const toggle = (name, label) => ({name, label, selector: {boolean: {}}});
-const nightField = toggle('christmas_always_night', 'Always night');
-const snowField = toggle('christmas_always_snowing', 'Always snowing');
-const windyField = toggle('christmas_always_windy', 'Always windy');
+const weatherChoices = [['normal', 'Normal'], ['never', 'Never'], ['always', 'Always']];
+const snowField = choices('christmas_always_snowing', 'Snowing', weatherChoices);
+const nightField = choices('christmas_always_night', 'Day / night',
+  [['normal', 'Normal'], ['day', 'Always day'], ['night', 'Always night']]);
+const windyField = choices('christmas_always_windy', 'Wind', weatherChoices);
 const windField = {name: 'christmas_wind', label: 'Wind direction', selector: {select: {options: windOptions, mode: 'dropdown'}}};
 const twilightField = numberField('twilightWidth', 'Twilight edge width', 0, 10);
 const helperField = {name: 'twilightHelper', label: 'Twilight number helper (optional)', selector: {entity: {domain: 'input_number'}}};
@@ -1427,9 +1455,9 @@ function christmasEditorData(config) {
     christmas_house_position: config.christmas_house_position || 'center', christmas_house_size: config.christmas_house_size || 'normal',
     christmas_controls: config.christmas_controls || 'default',
     christmas_house_clustering: config.christmas_house_clustering || 'normal',
-    christmas_always_night: String(config.christmas_always_night) === 'true',
-    christmas_always_snowing: String(config.christmas_always_snowing) === 'true',
-    christmas_always_windy: String(config.christmas_always_windy) === 'true',
+    christmas_always_night: lightingMode(config.christmas_always_night),
+    christmas_always_snowing: weatherMode(config.christmas_always_snowing),
+    christmas_always_windy: weatherMode(config.christmas_always_windy),
     christmas_wind: config.christmas_wind || 'inherit', christmas_seed: config.christmas_seed};
   if (slider) {
     if (!helper) data.twilightWidth = config.christmas_twilight ?? 6;
@@ -1462,7 +1490,7 @@ function decodeSceneryCode(text) {
     christmas_house_size: size, christmas_house_clustering: clustering};
 }
 
-const sceneryVersion = 'v1.0.3';
+const sceneryVersion = 'v1.0.4';
 
 function layoutHistory(editor) {
   const seed = editor._config.christmas_seed;
@@ -1522,10 +1550,10 @@ function createChristmasPanel(editor) {
         <p>Choose 0–36 trees and 0–8 chalets. Zero hides that group. Pines form groves beside the village, with smaller trees in front of chalet corners. Foreground trees count toward your total. Left, Center and Right move the whole village. Left and Right keep every roof in the selected outer third. Smaller chalets sit uphill between the nearer roofs. Spread gives the chalets a little more space within the village. Chalet clustering controls the gap between neighbors. Tight overlaps the roofs more, Normal keeps the usual spacing and Loose leaves more room within the selected area. Smaller reduces chalet size by 22% and Bigger increases it by up to 10%, as space allows.</p>
         <p>Use the dashboard wind setting to follow the animation resource. Shared wind turns with the other cards. Left and right fix the direction. Independent wind follows this button’s own gusts.</p>
         <p>Icon and badge appearance affects the main icon and the percentage badge when present. Default uses the usual card styling. Tinted foreground shows some scenery through the backgrounds. Solid foreground hides the scenery behind them.</p>
-        <p>Always night keeps the sky dark while the icon shows whether the device is on or off.</p>
-        <p>Always snowing keeps flakes falling between snowstorms. Always windy keeps the trees, smoke and drifting snow moving in the selected wind direction between gusts. You can use either setting on its own or both together.</p>
+        <p>Day / night follows the device in Normal. Always day keeps the sun out. Always night keeps the sky dark. The icon still shows whether the device is on or off.</p>
+        <p>Snowing and Wind each default to Normal, with passing storms and gusts. For Snowing, Never stops the flakes and Always keeps some falling between storms. For Wind, Never keeps the air calm and Always maintains a breeze between gusts.</p>
         <p data-twilight-help>In Always night mode, hovering over the dimmer or dragging it reveals the slider and daylight. Releasing the slider restores the night sky. The percentage badge stays visible. The twilight edge blends the slider fill into the sky. Choose 0 for a sharp edge or 10 for the widest blend. A Number helper can control the width. Clear the helper to use a fixed width.</p>
-        <p>Shuffle layout keeps your counts and picks new tree positions and chalet arrangements. Copy the scenery code to keep the seed, village settings and landscape style together. Paste it on another button, select Apply code to preview it, then Save. The code restores the trees, chalets and star positions on sliders and switches. Lighting follows the device, and each card animates its own weather.</p>
+        <p>Shuffle layout keeps your counts and picks new tree positions and chalet arrangements. Copy the scenery code to keep the seed, village settings and landscape style together. Paste it on another button, select Apply code to preview it, then Save. The code restores the trees, chalets and star positions on sliders and switches. Each button keeps its own lighting and weather settings.</p>
       </details>
     </div>`;
   const form = panel.querySelector('ha-form');
@@ -1619,7 +1647,7 @@ function syncChristmasEditor(editor) {
   }
   const data = christmasEditorData(config);
   const form = panel.querySelector('ha-form');
-  const schema = [treeField, houseField, positionField, clusteringField, sizeField, windField, nightField, snowField, windyField, controlsField];
+  const schema = [treeField, houseField, positionField, clusteringField, sizeField, snowField, nightField, windyField, windField, controlsField];
   if (slider) {
     if (!data.twilightHelper) schema.push(twilightField);
     schema.push(helperField);

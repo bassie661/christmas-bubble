@@ -1,5 +1,9 @@
 # Christmas Bubble Cards release notes
 
+## v1.0.4
+
+- Choose Normal, Never or Always for snowfall and wind independently, and Normal, Always day or Always night for the sky. Existing on/off settings keep their behaviour.
+
 ## v1.0.3
 
 - Save or share a scenery code from the card editor. Paste it into another slider or switch to recreate the same village and star map, with lighting and weather set per button.
