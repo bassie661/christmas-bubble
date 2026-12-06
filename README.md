@@ -9,13 +9,13 @@ A Christmas gift for anyone who thought their light switch needed a ski resort.
 ## Installation
 
 1. Install [Bubble Card](https://github.com/Clooos/Bubble-Card#installation) through HACS.
-2. Download [christmas-buttons.zip](https://github.com/bassie661/christmas-bubble/releases/download/v1.0.4/christmas-buttons.zip) and unzip it. Copy `dashboard-christmas-snow.js` into the `www/` folder in your Home Assistant configuration directory. If you just created the folder, restart Home Assistant once.
-3. Go to **Settings → Dashboards → ⋮ → Resources**. Add `/local/dashboard-christmas-snow.js?v=1.0.4` and choose **JavaScript module**. If Resources is hidden, turn on Advanced Mode in your profile.
+2. Download [christmas-buttons.zip](https://github.com/bassie661/christmas-bubble/releases/download/v1.0.5/christmas-buttons.zip) and unzip it. Copy `dashboard-christmas-snow.js` into the `www/` folder in your Home Assistant configuration directory. If you just created the folder, restart Home Assistant once.
+3. Go to **Settings → Dashboards → ⋮ → Resources**. Add `/local/dashboard-christmas-snow.js?v=1.0.5` and choose **JavaScript module**. If Resources is hidden, turn on Advanced Mode in your profile.
 4. Add a **Manual** card to your dashboard. Paste the [light slider example](examples/light-slider.yaml), the [switch example](examples/switch.yaml) or [both cards together](dashboard.yaml). Replace the example light or switch with your own entity ID, save and reload the dashboard.
 
 ### Updating an existing village
 
-Replace `dashboard-christmas-snow.js` with the new copy, change the resource URL to `v=1.0.4` and reload the dashboard. Keep any existing wind parameter. If you’re upgrading from v1.0.2 or earlier, also update the `styles:` block in each Christmas card from the matching example.
+Replace `dashboard-christmas-snow.js` with the new copy, change the resource URL to `v=1.0.5` and reload the dashboard. Keep any existing wind or motion parameter. If you’re upgrading from v1.0.2 or earlier, also update the `styles:` block in each Christmas card from the matching example.
 
 ## Make the village yours
 
@@ -47,6 +47,8 @@ Set these keys alongside `entity` in the card YAML.
 | `christmas_twilight` | 0–10 (default 6), or a Number helper such as `input_number.christmas_twilight`. Sliders only. |
 
 For YAML-managed dashboard resources, use the installation URL with `type: module`. The dashboard wind defaults to `shared`. To change it, append a parameter such as `&wind=left` to the resource URL.
+
+Append `&motion=still` to keep the winter scenery and its day/night response without continuous animation.
 
 </details>
 

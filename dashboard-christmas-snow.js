@@ -3,7 +3,11 @@ const stormBuildSeconds = 48;
 const stormEaseSeconds = 68;
 const flareSeconds = 2;
 const frameIntervalMs = 1000 / 30;
-const windMode = new URL(import.meta.url).searchParams.get('wind') ?? 'shared';
+const resourceOptions = new URL(import.meta.url).searchParams;
+const windMode = resourceOptions.get('wind') ?? 'shared';
+const stillScenery = resourceOptions.get('motion') === 'still';
+const supportsTreeSprites = typeof OffscreenCanvas !== 'undefined'
+  && typeof OffscreenCanvas.prototype.transferToImageBitmap === 'function';
 
 // Existing card YAML can still contain the original on/off switches.
 function weatherMode(value) {
@@ -335,9 +339,14 @@ class SnowScene {
       const unit = width && height ? Math.min(width / planWidth, height / 56) : 1;
       this.width = width / unit;
       this.height = height / unit;
-      this.canvas.width = Math.round(width * scale);
-      this.canvas.height = Math.round(height * scale);
-      if (width && height) this.ctx.setTransform(this.canvas.width / this.width, 0, 0, this.canvas.height / this.height, 0, 0);
+      this.canvas.width = width ? Math.max(1, Math.round(width * scale)) : 0;
+      this.canvas.height = height ? Math.max(1, Math.round(height * scale)) : 0;
+      if (width && height) {
+        const scaleX = this.canvas.width / this.width, scaleY = this.canvas.height / this.height;
+        this.scaleX = scaleX;
+        this.scaleY = scaleY;
+        this.ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      }
     }
     this.snowing = weatherMode(alwaysSnowing);
     if (this.snowing === 'never') this.flakes.length = 0;
@@ -649,11 +658,57 @@ class SnowScene {
     this.nextGust = this.elapsed + this.gust.duration + between(15, this.balcony ? 30 : 38);
   }
 
-  drawTree(tree, still = false) {
+  drawTree(tree, still) {
     const ctx = this.ctx;
-    ctx.save();
+    const x = treeX(tree, this.width), y = this.height - treeInset(tree);
+    if (still || !supportsTreeSprites) {
+      ctx.save();
+      ctx.translate(x, y);
+      this.paintTree(ctx, tree, still);
+      ctx.restore();
+      return;
+    }
+
+    const {scaleX, scaleY} = this;
+    let sprite = tree.sprite;
+    if (!sprite || sprite.scaleX !== scaleX || sprite.scaleY !== scaleY || sprite.x !== x || sprite.y !== y) {
+      // Include room for the bent crown and align the sprite with the scene's
+      // physical pixels so copying it does not blur the needles or snow caps.
+      const padding = tree.height * 1.8 + 3;
+      const left = Math.floor((x - padding) * scaleX);
+      const top = Math.floor((y - tree.height * 1.05 - 2) * scaleY);
+      const right = Math.ceil((x + padding) * scaleX);
+      const bottom = Math.ceil((y + 2) * scaleY);
+      const canvas = new OffscreenCanvas(right - left, bottom - top);
+      sprite?.bitmap?.close();
+      sprite = tree.sprite = {canvas, ctx: canvas.getContext('2d'), scaleX, scaleY, x, y, left, top, bend: Infinity,
+        trunkBend: Infinity, snow: new Float64Array(tree.branches.length)};
+    }
+    // Keep the full set of branches and snow caps. Repaint only when the
+    // crown shifts by about a quarter CSS pixel or the snow visibly changes.
+    const bendDelta = Math.max(Math.abs(sprite.bend - tree.bend), Math.abs(sprite.trunkBend - tree.trunkBend));
+    if (bendDelta * tree.height * scaleX / this.scale >= .25 || tree.branches.some((branch, index) => {
+      const snow = sprite.snow[index];
+      return Math.abs(snow - branch.snow) >= .065 || (snow > .04) !== (branch.snow > .04);
+    })) {
+      const {canvas, ctx: layer, left, top} = sprite;
+      layer.setTransform(scaleX, 0, 0, scaleY, x * scaleX - left, y * scaleY - top);
+      this.paintTree(layer, tree, false);
+      // The next repaint gets a fresh backing buffer. Frames that are still
+      // being composited can keep reading the previous bitmap.
+      sprite.bitmap?.close();
+      sprite.bitmap = canvas.transferToImageBitmap();
+      sprite.bend = tree.bend;
+      sprite.trunkBend = tree.trunkBend;
+      for (let i = 0; i < tree.branches.length; i++) sprite.snow[i] = tree.branches[i].snow;
+    }
     ctx.globalAlpha = 1;
-    ctx.translate(treeX(tree, this.width), this.height - treeInset(tree));
+    ctx.drawImage(sprite.bitmap, sprite.left / scaleX, sprite.top / scaleY,
+      sprite.bitmap.width / scaleX, sprite.bitmap.height / scaleY);
+  }
+
+  paintTree(ctx, tree, still) {
+    ctx.globalAlpha = 1;
     const offset = y => still ? 0 : crownOffset(tree, y);
     ctx.fillStyle = '#49635e';
     ctx.beginPath();
@@ -703,7 +758,6 @@ class SnowScene {
         ctx.fill();
       }
     }
-    ctx.restore();
   }
 
   moveSmoke(house, dt, wind) {
@@ -863,10 +917,15 @@ class SnowScene {
       if (Math.abs(dx) > tree.height * .42) continue;
       const dz = (flake.depth - tree.depth) * 40;
       for (const branch of tree.branches) {
+        const surfaceStart = base + branch.top - branch.snow * .75 - flake.size * .5;
+        if (flake.y < surfaceStart || oldY > surfaceStart + branch.drop) continue;
         const tipZ = branch.z * branch.span;
-        const along = (dx * branch.x + dz * tipZ) / (branch.span ** 2);
-        if (along < 0 || along > 1 || Math.hypot(dx - branch.x * along, dz - tipZ * along) > branch.span * .33) continue;
-        const surface = base + branch.top + along * branch.drop - branch.snow * .75 - flake.size * .5;
+        const spanSquared = branch.span ** 2;
+        const along = (dx * branch.x + dz * tipZ) / spanSquared;
+        if (along < 0 || along > 1) continue;
+        const distanceX = dx - branch.x * along, distanceZ = dz - tipZ * along;
+        if (distanceX ** 2 + distanceZ ** 2 > spanSquared * .33 ** 2) continue;
+        const surface = surfaceStart + along * branch.drop;
         if (oldY <= surface && flake.y >= surface) {
           branch.snow = Math.min(1, branch.snow + .032 * flake.size);
           return true;
@@ -1316,7 +1375,7 @@ if (typeof document === 'undefined') {
       this.bindNightControls();
       this.balcony = this.dataset.place === 'balcony';
       const canvas = this.createCanvas();
-      if (typeof Worker !== 'undefined' && canvas.transferControlToOffscreen) {
+      if (!stillScenery && typeof Worker !== 'undefined' && canvas.transferControlToOffscreen) {
         try {
           const worker = new Worker(import.meta.url, {type: 'module', name: 'christmas-snow'});
           this.worker = worker;
@@ -1342,6 +1401,7 @@ if (typeof document === 'undefined') {
       this.worker?.terminate();
       this.worker = undefined;
       this.scene = new SnowScene(this.createCanvas(), this.balcony);
+      this.lastSceneState = undefined;
       this.sync();
     }
 
@@ -1353,11 +1413,15 @@ if (typeof document === 'undefined') {
         housePosition: this.dataset.housePosition, houseSize: this.dataset.houseSize, houseClustering: this.dataset.houseClustering,
         alwaysSnowing: this.dataset.alwaysSnowing, alwaysWindy: this.dataset.alwaysWindy,
         alwaysNight: this.dataset.alwaysNight, adjusting: this.hasAttribute('data-adjusting'),
-        reduced: this.motion.matches, level: Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null};
+        reduced: stillScenery || this.motion.matches,
+        level: Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null};
     }
 
     sync() {
       const state = this.state();
+      const previous = this.lastSceneState;
+      if (previous && Object.keys(state).every(key => previous[key] === state[key])) return;
+      this.lastSceneState = state;
       if (this.worker) this.worker.postMessage(state);
       else this.scene?.update(state);
     }
@@ -1383,6 +1447,7 @@ if (typeof document === 'undefined') {
       this.worker = undefined;
       this.scene?.update(this.state());
       this.scene = undefined;
+      this.lastSceneState = undefined;
     }
   }
   customElements.define('dashboard-christmas-snow', DashboardChristmasSnow);
@@ -1490,7 +1555,7 @@ function decodeSceneryCode(text) {
     christmas_house_size: size, christmas_house_clustering: clustering};
 }
 
-const sceneryVersion = 'v1.0.4';
+const sceneryVersion = 'v1.0.5';
 
 function layoutHistory(editor) {
   const seed = editor._config.christmas_seed;

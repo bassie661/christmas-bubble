@@ -1,5 +1,10 @@
 # Christmas Bubble Cards release notes
 
+## v1.0.5
+
+- The animated scenery uses less rendering time by reusing tree artwork between small changes in wind and snow.
+- The optional `motion=still` resource setting keeps the winter scenery visible without continuously animating it. The scene still follows the light level.
+
 ## v1.0.4
 
 - Choose Normal, Never or Always for snowfall and wind independently, and Normal, Always day or Always night for the sky. Existing on/off settings keep their behaviour.
